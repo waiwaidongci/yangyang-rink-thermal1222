@@ -17,9 +17,22 @@ curl --fail http://127.0.0.1:18243/api/workflow
 
 | 用户 | 角色权限 |
 |---|---|
-| analyst | 导入观测、提交计算、浏览并下载已发布产物 |
-| reviewer | 审核门槛、记录最终结论、读取审计、下载已发布产物 |
-| reader | 查看观测、运行摘要和已发布产物 |
+| analyst | 导入观测、提交计算与盲测、浏览并下载已发布产物 |
+| reviewer | 审核门槛、盲测签发、记录最终结论、读取审计、下载已发布产物 |
+| reader | 查看观测、运行摘要、盲测状态和已发布产物 |
+
+## 季节平滑盲测
+
+盲测用于在不泄漏留出结果的前提下比较几套季节平滑设置，规则在代码中强制实现：
+
+1. 分析员通过 `POST /api/blind-tests` 提交 `dataset_id` 与可选 `candidate_ids`（缺省比较全部候选）。系统选出**三个完整留出日**，并保证每个留出日之前至少有 48 个观测槽可供拟合。
+2. 候选在三个留出日上共用同一样本；每个留出日的拟合**只使用该日之前的观测**，不读取任何未来槽位。
+3. 试算（`POST /api/runs`）成功后，其打分覆盖的日子会写入只追加的 `trial_burns`。**已被试算出过分的日子永久烧录**，即使重传同一批次也不能再充当盲测留出日。
+4. 签发之前，若并发试算出了某个封存留出日的分数，受影响日会被整组替换，并对全部候选重算；替换历史写入 `blind_contaminations`。若无法再凑齐三个干净日，盲测进入 `blocked`，**暂停签发**；新观测到达后可用 `POST /api/blind-tests/{id}/retry` 恢复。
+5. 签发（`PUT /api/blind-tests/{id}/issue`，reviewer）之前，盲测分数对所有角色返回 `null`；签发后分数与排名公开，留出样本随之冻结。此后即使再有试算出分，也**不改换留出日、不重算样本**，重试只回读原始结果比较。
+
+盲测状态机：`pending → running → sealed → issued`，污染时经 `recalculating` 重算，凑不齐干净日为 `blocked`，拟合异常为 `failed`。`GET /api/blind-tests` 与 `GET /api/blind-tests/{id}` 对所有登录角色可见，但仅在 `issued` 后包含 `scores` 与 `ranking`。候选定义见 `backend/src/domain/algorithm.py` 的 `CANDIDATE_SETTINGS`，协议纯规则见 `backend/src/domain/blind.py`。
+
 
 ## 按班次交接
 
@@ -60,5 +73,7 @@ curl --fail http://127.0.0.1:18243/api/auth/login \
 - `backend/migrations/` 保存数据库约束。角色、作业状态及审核枚举同时见 `backend/src/enums.py`。
 
 本地开发可在宿主机运行 Python 3.11。安装 `backend/requirements.txt` 并设置 `DATABASE_URL`、`REDIS_URL`、`JWT_SECRET` 后，在 `backend/` 执行 `uvicorn src.app:app` 及 `python -m src.worker`。也可以直接通过 Compose 验证完整工作流。
+
+无数据库服务器的环境可运行纯 Python 测试：在 `backend/` 执行 `python -m pytest`。盲测协议的领域规则、污染替换与签发冻结由内存假仓库覆盖，`tests/conftest.py` 提供 `psycopg_pool` 的最小桩，因此不依赖 Postgres/Redis 进程；`src/domain/holtwinters.py` 在缺少 statsmodels 时提供等价的加性 Holt–Winters 回退实现。
 
 License: MIT

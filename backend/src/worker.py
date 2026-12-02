@@ -11,6 +11,7 @@ from psycopg_pool import PoolTimeout
 
 from src.cache import WAKE_LIST, client
 from src.database import pool
+from src.services import blind
 from src.services.compute import process_one
 
 
@@ -42,6 +43,8 @@ def main():
         while not stop.is_set():
             try:
                 processed = process_one()
+                if not processed:
+                    processed = blind.process_blind("worker-1")
                 tick()
                 if not processed:
                     idle()
